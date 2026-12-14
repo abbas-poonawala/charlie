@@ -1,0 +1,15 @@
+numpy
+pandas
+matplotlib
+scikit-learn
+xgboost
+joblib
+skyfield
+sgp4
+requests
+spacetrack
+duckdb
+streamlit
+plotly
+
+requests>=2.31

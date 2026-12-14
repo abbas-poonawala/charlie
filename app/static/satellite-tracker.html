@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>OrbitScreen Satellite Tracker</title>
+    <style>
+      html, body { height: 100%; margin: 0; overflow: hidden; background: #03070c; color: #dce9f2; font-family: Inter, Arial, sans-serif; }
+      #scene { width: 100%; height: 100%; display: block; }
+      #top, #readout { position: fixed; z-index: 2; background: rgba(4, 15, 24, .84); border: 1px solid #1c526b; border-radius: 6px; box-shadow: 0 4px 20px #0008; }
+      #top { top: 14px; left: 14px; display: flex; gap: 8px; align-items: center; padding: 9px; }
+      #readout { left: 14px; bottom: 14px; padding: 9px 11px; font: 11px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; color: #a8c6d5; white-space: pre; }
+      input, button { font: 600 12px ui-monospace, SFMono-Regular, Menlo, monospace; border-radius: 4px; border: 1px solid #2b718e; background: #0b2432; color: #eaf8ff; padding: 7px 8px; }
+      input { width: 88px; } button { cursor: pointer; } button:hover { background: #15506d; }
+      #status { position: fixed; top: 64px; left: 14px; z-index: 2; color: #8fb3c5; font: 11px ui-monospace, SFMono-Regular, Menlo, monospace; }
+    </style>
+  </head>
+  <body>
+    <canvas id="scene"></canvas>
+    <div id="top">
+      <input id="norad" inputmode="numeric" aria-label="NORAD catalog number" value="25544">
+      <button id="track">TRACK</button>
+      <input id="offset" inputmode="numeric" aria-label="Time offset in milliseconds" value="0" title="Clock calibration, milliseconds">
+      <button id="apply-offset">OFFSET</button>
+      <button id="frame">KEEPTRACK VIEW</button>
+    </div>
+    <div id="status">Loading dependencies…</div>
+    <div id="readout">No satellite selected</div>
+    <script src="./three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/satellite.js@5.0.0/dist/satellite.min.js"></script>
+    <script src="./keeptrack-satellite-tracker.js"></script>
+    <script>
+      (() => {
+        const canvas = document.querySelector('#scene');
+        const status = document.querySelector('#status');
+        const readout = document.querySelector('#readout');
+        const noradInput = document.querySelector('#norad');
+        const offsetInput = document.querySelector('#offset');
+        const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+        renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+        const scene = new THREE.Scene();
+        const camera = new THREE.PerspectiveCamera(42, 1, 0.001, 200);
+        let yaw = 0.8, pitch = 0.42, distance = 4.2, dragging = false, lastX = 0, lastY = 0;
+        const setCamera = () => {
+          camera.position.set(distance * Math.cos(pitch) * Math.cos(yaw), distance * Math.sin(pitch), distance * Math.cos(pitch) * Math.sin(yaw));
+          camera.up.set(0, 1, 0); camera.lookAt(0, 0, 0);
+        };
+        setCamera();
+        scene.add(new THREE.HemisphereLight(0x9fdfff, 0x06101a, 2.1));
+        const key = new THREE.DirectionalLight(0xc8edff, 2.1); key.position.set(4, 3, 2); scene.add(key);
+        const starPositions = [];
+        for (let i = 0; i < 900; i += 1) { const r = 18 + Math.random() * 36, a = Math.random() * Math.PI * 2, z = Math.random() * 2 - 1, q = Math.sqrt(1 - z * z); starPositions.push(r * q * Math.cos(a), r * z, r * q * Math.sin(a)); }
+        const stars = new THREE.BufferGeometry(); stars.setAttribute('position', new THREE.Float32BufferAttribute(starPositions, 3));
+        scene.add(new THREE.Points(stars, new THREE.PointsMaterial({ color: 0x7396a7, size: 0.02 })));
+
+        const tracker = new KeepTrackSatelliteTracker.SatelliteTracker({
+          THREE, scene, camera, earthTextureUrl: './earth-texture.png',
+          // KeepTrack's API needs a server-side API key and doesn't send
+          // browser CORS headers either way.  The included Python server
+          // provides this same-origin endpoint and calls KeepTrack for us.
+          tleUrl: (id) => `/api/tle/${id}`,
+          onError: (error) => { status.textContent = error.message; },
+        });
+
+        async function selectSatellite({ frame = false } = {}) {
+          const id = noradInput.value.trim();
+          status.textContent = `Fetching TLE for NORAD ${id}…`;
+          try {
+            const data = await tracker.updateSatellite(id);
+            if (frame) tracker.frameSelectedWithKeepTrackDefaults();
+            status.textContent = `${data.name} · NORAD ${id} · TLE ready`;
+          } catch (error) {
+            if (error.name !== 'AbortError') status.textContent = error.message;
+          }
+        }
+
+        document.querySelector('#track').onclick = () => selectSatellite();
+        noradInput.addEventListener('keydown', (event) => { if (event.key === 'Enter') selectSatellite(); });
+        document.querySelector('#apply-offset').onclick = () => { tracker.setTimeOffsetMs(Number(offsetInput.value)); status.textContent = `Clock calibrated by ${tracker.timeOffsetMs} ms`; };
+        document.querySelector('#frame').onclick = () => tracker.frameSelectedWithKeepTrackDefaults();
+        canvas.addEventListener('pointerdown', (event) => { dragging = true; lastX = event.clientX; lastY = event.clientY; canvas.setPointerCapture(event.pointerId); });
+        canvas.addEventListener('pointermove', (event) => { if (!dragging) return; yaw -= (event.clientX - lastX) * 0.008; pitch = Math.max(-1.45, Math.min(1.45, pitch - (event.clientY - lastY) * 0.008)); lastX = event.clientX; lastY = event.clientY; setCamera(); });
+        canvas.addEventListener('pointerup', () => { dragging = false; });
+        canvas.addEventListener('wheel', (event) => { event.preventDefault(); distance = Math.max(1.08, Math.min(16, distance + event.deltaY * 0.006)); setCamera(); }, { passive: false });
+        function resize() { const width = canvas.clientWidth, height = canvas.clientHeight; renderer.setSize(width, height, false); camera.aspect = width / height; camera.updateProjectionMatrix(); }
+        function render() {
+          requestAnimationFrame(render); resize();
+          const state = tracker.tick();
+          if (state) readout.textContent = `${state.name}  NORAD ${state.noradId}\nUTC  ${state.timestamp.slice(0, 19)}\nLAT ${state.latitudeDeg.toFixed(3)}°  LON ${state.longitudeDeg.toFixed(3)}°\nALT ${state.altitudeKm.toFixed(1)} km\nV   ${Math.hypot(state.eciVelocityKmS.x, state.eciVelocityKmS.y, state.eciVelocityKmS.z).toFixed(3)} km/s`;
+          renderer.render(scene, camera);
+        }
+        selectSatellite({ frame: true }); render();
+      })();
+    </script>
+  </body>
+</html>

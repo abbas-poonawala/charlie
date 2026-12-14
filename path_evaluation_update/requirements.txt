@@ -1,0 +1,13 @@
+numpy
+pandas
+matplotlib
+scikit-learn==1.8.0
+xgboost
+joblib
+skyfield
+sgp4
+requests
+spacetrack
+duckdb
+pyarrow
+pytest
